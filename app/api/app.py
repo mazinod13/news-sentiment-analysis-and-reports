@@ -284,6 +284,9 @@ def create_app(settings: Settings | None = None) -> Starlette:
     async def on_bad_request(request: Request, exc: ApiError) -> JSONResponse:
         return JSONResponse({"error": exc.message}, status_code=exc.status)
 
+    # Order matters: the first entry is outermost. CORS must wrap the key check,
+    # or a browser's preflight (which never carries X-API-Key) is refused with a
+    # 401, and a 401 goes out without the CORS headers the page needs to read it.
     middleware = []
     if settings.api_cors_origins:
         middleware.append(
@@ -294,6 +297,8 @@ def create_app(settings: Settings | None = None) -> Starlette:
                 allow_headers=["X-API-Key"],
             )
         )
+    if settings.api_keys:
+        middleware.append(Middleware(api_key_middleware, keys=settings.api_keys))
 
     app = Starlette(
         routes=[
@@ -309,7 +314,6 @@ def create_app(settings: Settings | None = None) -> Starlette:
     )
     app.state.settings = settings
     if settings.api_keys:
-        app.add_middleware(api_key_middleware, keys=settings.api_keys)
         log.info("API authentication on: %d key(s) accepted", len(settings.api_keys))
     else:
         log.warning(

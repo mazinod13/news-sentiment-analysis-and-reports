@@ -83,6 +83,39 @@ class TestAuthentication:
         assert client.get("/healthz").status_code == 200
 
 
+class TestCorsWithKeys:
+    """A browser page on another origin must be able to use a keyed API."""
+
+    ORIGIN = "http://dashboard.lan:8080"
+
+    @pytest.fixture
+    def browser(self, settings, fake_db):
+        cors = dataclasses.replace(settings, api_cors_origins=(self.ORIGIN,))
+        return TestClient(api.create_app(cors))
+
+    def test_preflight_is_answered_without_a_key(self, browser):
+        """Browsers never send X-API-Key on the OPTIONS preflight."""
+        response = browser.options("/api/v1/articles", headers={
+            "Origin": self.ORIGIN,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "x-api-key",
+        })
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == self.ORIGIN
+
+    def test_keyed_request_succeeds_cross_origin(self, browser, monkeypatch):
+        monkeypatch.setattr(api.repo, "api_articles", lambda session, **kw: [])
+        response = browser.get("/api/v1/articles", headers={**HEADERS, "Origin": self.ORIGIN})
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == self.ORIGIN
+
+    def test_401_is_readable_by_the_page(self, browser):
+        """Without CORS headers the page sees a network error, not "key required"."""
+        response = browser.get("/api/v1/articles", headers={"Origin": self.ORIGIN})
+        assert response.status_code == 401
+        assert response.headers["access-control-allow-origin"] == self.ORIGIN
+
+
 class TestArticles:
     def test_returns_articles_with_their_criticality(self, client, monkeypatch):
         monkeypatch.setattr(api.repo, "api_articles", lambda session, **kw: [row()])
