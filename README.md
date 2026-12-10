@@ -26,6 +26,7 @@ generated inventory and the wider catalogue.
 - [Keywords and criticality grades](#keywords-and-criticality-grades)
 - [Story clusters](#story-clusters)
 - [HTTP API](#http-api)
+- [Dashboard](#dashboard)
 - [Configuring sources](#configuring-sources)
 - [Adding a source](#adding-a-source)
 - [Configuration (environment)](#configuration-environment)
@@ -216,6 +217,7 @@ NEWS-SENTIMENT/
 │   └── criticality.yaml     terms, weights and A–F thresholds
 ├── certs/                   public CA intermediates for sites with broken chains
 ├── scripts/                 new_source.py, gen_sources.py
+├── dashboard/               browser dashboard over the API; serve.py proxies it
 ├── tests/                   offline tests; fixtures/ holds saved payloads
 ├── data/                    gitignored export target
 ├── Dockerfile               Alpine; build → test → runtime (default)
@@ -493,7 +495,44 @@ With no keys configured, reaching the port is the only requirement, so:
   so one can be rotated out without downtime;
 - put a reverse proxy with TLS in front if traffic leaves the trusted network;
 - list browser origins in `API_CORS_ORIGINS`; server-to-server callers need
-  nothing.
+  nothing. Keys and CORS work together: the preflight is answered before the
+  key is checked, and a `401` carries the CORS headers the page needs to read it.
+
+**Speed.** `/articles` picks the page's ids from narrow columns first and reads
+full rows for those ids only; with a grade as the only filter, the ids come
+straight from the grade index. Grade filters answer in about 0.1 s over 40k
+articles. A grade combined with a date window, language or category still
+scans, roughly 1.5 s, because `articles` has no index on `published_at`,
+`category` or `lang` alone.
+
+---
+
+## Dashboard
+
+[`dashboard/`](dashboard/) is a browser view of the corpus over the API: plain
+HTML, CSS and JavaScript, no build step and no dependencies.
+
+```bash
+python dashboard/serve.py --api http://192.168.1.220:8000 --port 6789
+```
+
+Open `http://127.0.0.1:6789` and set **API settings → Base URL** to that same
+address. `serve.py` serves the page and passes `/api/*` through to the API, so
+page and API share one origin and the API needs no `API_CORS_ORIGINS` entry.
+Add `--bind 0.0.0.0` to open it from other machines. Without the proxy, serve
+the folder with any web server and list its origin in `API_CORS_ORIGINS`.
+
+- Filters by publish window (Nepal time), grade, type, language and source run
+  on the API and are kept in the URL, so a filtered view can be bookmarked.
+- Search covers headlines, summaries, outlets and keywords of loaded rows.
+- Expanding a row shows the lead image, the opening of the collected article
+  text, the terms behind the grade, and a link to the original.
+- An API key, if one is needed, is entered in the page and kept in that
+  browser only.
+
+The snippet is the text the scraper stored, served by `/api/v1/articles/{id}`,
+not fetched live from the outlet: browsers do not let a page read other sites.
+Details in [dashboard/README.md](dashboard/README.md).
 
 ---
 
@@ -716,6 +755,8 @@ certificate expires.
 | `cryptography is required for sha256_password or caching_sha2_password` | MySQL 8 password login over an unencrypted connection | set `MYSQL_SSLMODE=require`, or add `cryptography` to `requirements.txt` and rebuild |
 | TLS handshake error connecting to MySQL | the server has TLS turned off (MySQL 8 enables it by default) | turn it on, or set `MYSQL_SSLMODE=disable` and add `cryptography` to `requirements.txt` |
 | API unreachable from another machine | `API_BIND` is `127.0.0.1`, or the host firewall blocks the port | set `API_BIND=0.0.0.0`, `docker compose up -d api`, then allow the port |
+| Dashboard says "Can't reach the API" | wrong base URL, or the page's origin is not in `API_CORS_ORIGINS` | run it through `dashboard/serve.py` and set the base URL to the page's own address |
+| Dashboard asks for a key | `API_KEYS` is set on the server | enter one under **API settings**; it stays in that browser |
 | Devanagari stored as `?` or mojibake | the database or a column is not utf8mb4 | `CREATE DATABASE … CHARACTER SET utf8mb4`; the app's own tables are utf8mb4 already |
 | A story's grade looks wrong | a term missing, too broad, or in the wrong tier | `analyse --text` on it, edit `config/criticality.yaml`, then `analyse --all` |
 | Stored articles have no grade | the lexicon failed to load (logged as an error) | fix the file; the worker catches up within 30 min, or run `analyse --missing` |
