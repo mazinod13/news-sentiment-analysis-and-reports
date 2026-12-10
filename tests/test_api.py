@@ -83,6 +83,39 @@ class TestAuthentication:
         assert client.get("/healthz").status_code == 200
 
 
+class TestCorsWithKeys:
+    """A browser page on another origin must be able to use a keyed API."""
+
+    ORIGIN = "http://dashboard.lan:8080"
+
+    @pytest.fixture
+    def browser(self, settings, fake_db):
+        cors = dataclasses.replace(settings, api_cors_origins=(self.ORIGIN,))
+        return TestClient(api.create_app(cors))
+
+    def test_preflight_is_answered_without_a_key(self, browser):
+        """Browsers never send X-API-Key on the OPTIONS preflight."""
+        response = browser.options("/api/v1/articles", headers={
+            "Origin": self.ORIGIN,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "x-api-key",
+        })
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == self.ORIGIN
+
+    def test_keyed_request_succeeds_cross_origin(self, browser, monkeypatch):
+        monkeypatch.setattr(api.repo, "api_articles", lambda session, **kw: [])
+        response = browser.get("/api/v1/articles", headers={**HEADERS, "Origin": self.ORIGIN})
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == self.ORIGIN
+
+    def test_401_is_readable_by_the_page(self, browser):
+        """Without CORS headers the page sees a network error, not "key required"."""
+        response = browser.get("/api/v1/articles", headers={"Origin": self.ORIGIN})
+        assert response.status_code == 401
+        assert response.headers["access-control-allow-origin"] == self.ORIGIN
+
+
 class TestArticles:
     def test_returns_articles_with_their_criticality(self, client, monkeypatch):
         monkeypatch.setattr(api.repo, "api_articles", lambda session, **kw: [row()])
@@ -193,12 +226,17 @@ class TestSerialisersMatchTheQueries:
             return True
 
     class CapturingSession:
+        """Keeps the LAST statement: api_articles selects ids first, rows second.
+
+        Answers one placeholder row so a two-step query reaches its second step.
+        """
+
         def __init__(self) -> None:
             self.statement = None
 
         def execute(self, statement, *args, **kwargs):
             self.statement = statement
-            return SimpleNamespace(all=list, first=lambda: None)
+            return SimpleNamespace(all=lambda: [(1,)], first=lambda: None)
 
         def scalar(self, *args, **kwargs):
             return 0
@@ -227,6 +265,51 @@ class TestSerialisersMatchTheQueries:
         api.article_json(recorder, include_body=True)
         columns = self.selected(lambda s: api.repo.api_article(s, 1))
         assert recorder.seen <= columns, f"not selected: {sorted(recorder.seen - columns)}"
+
+
+class TestArticleListQuery:
+    """api_articles picks the page's ids first, then reads full rows for them."""
+
+    class Session:
+        def __init__(self, ids) -> None:
+            self.ids = ids
+            self.statements = []
+
+        def execute(self, statement, *args, **kwargs):
+            self.statements.append(statement)
+            rows = [(i,) for i in self.ids] if len(self.statements) == 1 else []
+            return SimpleNamespace(all=lambda: rows)
+
+    def ids_sql(self, **kw) -> str:
+        session = self.Session([5, 4])
+        api.repo.api_articles(session, limit=2, **kw)
+        return str(session.statements[0]).lower()
+
+    def test_grade_alone_never_reads_articles(self):
+        """Answerable from ix_article_analysis_grade; joining articles cost seconds."""
+        sql = self.ids_sql(grades=["A"], before_id=100)
+        assert "from article_analysis" in sql
+        assert "articles" not in sql.replace("article_analysis", "")
+
+    def test_article_filters_join_articles(self):
+        sql = self.ids_sql(grades=["A"], since=WHEN, langs=["ne"])
+        assert "from articles join article_analysis" in sql
+        assert "published_at" in sql and "lang" in sql
+
+    def test_ids_query_selects_only_the_id(self):
+        sql = self.ids_sql(categories=["govt"])
+        assert sql.startswith("select articles.id \nfrom articles")
+
+    def test_rows_are_read_only_for_the_page_ids(self):
+        session = self.Session([5, 4])
+        api.repo.api_articles(session, grades=["A"], limit=2)
+        assert len(session.statements) == 2
+        assert "articles.id in" in str(session.statements[1]).lower()
+
+    def test_no_ids_means_no_second_query(self):
+        session = self.Session([])
+        assert api.repo.api_articles(session, grades=["A"]) == []
+        assert len(session.statements) == 1
 
 
 class TestStoriesAndSources:

@@ -61,42 +61,57 @@ def api_articles(
 
     Paged by id rather than offset: a cursor stays correct while new articles
     are being written, and never re-reads a page.
+
+    Two steps: the page's ids from narrow columns, then full rows for those ids
+    only. Selecting full rows in one query made MySQL read every match -- body
+    included -- into a temporary table and sort it before applying LIMIT: 9.5 s
+    for grade=A over 40k articles, where the ids alone take milliseconds.
     """
-    query = (
-        select(
-            Article.id, Article.source_id, Article.url, Article.title, Article.body,
-            Article.summary, Article.author, Article.lang, Article.category,
-            Article.image_url, Article.published_at, Article.published_estimated,
-            Article.fetched_at,
-            ArticleAnalysis.grade, ArticleAnalysis.score, ArticleAnalysis.dampened,
-            ArticleAnalysis.keywords, ArticleAnalysis.matches,
-            ArticleCluster.cluster_id,
-        )
-        .outerjoin(ArticleAnalysis, ArticleAnalysis.article_id == Article.id)
-        .outerjoin(ArticleCluster, ArticleCluster.article_id == Article.id)
-        .order_by(Article.id.desc())
-        .limit(limit)
-    )
+    article_filters = []
     if since is not None:
-        query = query.where(Article.published_at >= since)
+        article_filters.append(Article.published_at >= since)
     if until is not None:
-        query = query.where(Article.published_at < until)
-    if grades:
-        query = query.where(ArticleAnalysis.grade.in_(grades))
+        article_filters.append(Article.published_at < until)
     if sources:
-        query = query.where(Article.source_id.in_(sources))
+        article_filters.append(Article.source_id.in_(sources))
     if langs:
-        query = query.where(Article.lang.in_(langs))
+        article_filters.append(Article.lang.in_(langs))
     if categories:
-        query = query.where(Article.category.in_(categories))
-    if before_id:
-        query = query.where(Article.id < before_id)
-    return session.execute(query).all()
+        article_filters.append(Article.category.in_(categories))
+
+    if grades and not article_filters:
+        # ix_article_analysis_grade holds (grade, article_id), so this is
+        # answered from the index alone, without reading an articles row.
+        ids_query = select(ArticleAnalysis.article_id).where(ArticleAnalysis.grade.in_(grades))
+        if before_id:
+            ids_query = ids_query.where(ArticleAnalysis.article_id < before_id)
+        ids_query = ids_query.order_by(ArticleAnalysis.article_id.desc())
+    else:
+        ids_query = select(Article.id).where(*article_filters)
+        if grades:
+            ids_query = ids_query.join(
+                ArticleAnalysis, ArticleAnalysis.article_id == Article.id
+            ).where(ArticleAnalysis.grade.in_(grades))
+        if before_id:
+            ids_query = ids_query.where(Article.id < before_id)
+        ids_query = ids_query.order_by(Article.id.desc())
+
+    ids = [row[0] for row in session.execute(ids_query.limit(limit)).all()]
+    if not ids:
+        return []
+    return session.execute(
+        _article_rows().where(Article.id.in_(ids)).order_by(Article.id.desc())
+    ).all()
 
 
 def api_article(session: Session, article_id: int):
     """One article with its grade and story, or None."""
-    return session.execute(
+    return session.execute(_article_rows().where(Article.id == article_id)).first()
+
+
+def _article_rows():
+    """Everything the API serialises for an article, joined to its grade and story."""
+    return (
         select(
             Article.id, Article.source_id, Article.url, Article.title, Article.body,
             Article.summary, Article.author, Article.lang, Article.category,
@@ -108,8 +123,7 @@ def api_article(session: Session, article_id: int):
         )
         .outerjoin(ArticleAnalysis, ArticleAnalysis.article_id == Article.id)
         .outerjoin(ArticleCluster, ArticleCluster.article_id == Article.id)
-        .where(Article.id == article_id)
-    ).first()
+    )
 
 
 def api_stats(session: Session, *, since: datetime) -> dict:

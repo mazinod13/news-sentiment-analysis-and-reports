@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>News Desk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="masthead__lead">
+    <h1 class="masthead__name">News Desk</h1>
+    <p class="masthead__stats" id="stats" aria-live="polite"></p>
+  </div>
+  <div class="masthead__aside">
+    <span class="conn" id="conn" data-state="pending">Connecting…</span>
+    <button type="button" class="btn btn--quiet" id="open-settings">API settings</button>
+  </div>
+</header>
+
+<form class="toolbar" id="filters" role="search" autocomplete="off">
+  <div class="toolbar__search">
+    <label class="visually-hidden" for="q">Search loaded articles</label>
+    <input type="search" id="q" name="q" placeholder="Search headlines, summaries, keywords" spellcheck="false">
+    <kbd class="toolbar__hint" aria-hidden="true">/</kbd>
+    <button type="button" class="btn btn--quiet toolbar__toggle" id="toggle-filters"
+            aria-expanded="false" aria-controls="filter-fields">Filters<span id="filter-count"></span></button>
+  </div>
+
+  <div class="toolbar__fields" id="filter-fields">
+    <fieldset class="field">
+      <legend class="field__label">Published</legend>
+      <div class="seg">
+        <label><input type="radio" name="range" value="24h"><span>24 h</span></label>
+        <label><input type="radio" name="range" value="7d"><span>7 days</span></label>
+        <label><input type="radio" name="range" value="30d"><span>30 days</span></label>
+        <label><input type="radio" name="range" value="all"><span>All</span></label>
+        <label><input type="radio" name="range" value="custom"><span>Dates…</span></label>
+      </div>
+      <div class="range-custom" id="range-custom" hidden>
+        <label>From <input type="date" name="from"></label>
+        <label>to <input type="date" name="to"></label>
+      </div>
+    </fieldset>
+
+    <fieldset class="field">
+      <legend class="field__label">Grade</legend>
+      <div class="grades" id="grade-boxes"></div>
+    </fieldset>
+
+    <label class="field">
+      <span class="field__label">Type</span>
+      <select name="category" id="category"><option value="">All types</option></select>
+    </label>
+
+    <label class="field">
+      <span class="field__label">Language</span>
+      <select name="lang">
+        <option value="">Both</option>
+        <option value="ne">Nepali</option>
+        <option value="en">English</option>
+      </select>
+    </label>
+
+    <label class="field field--source">
+      <span class="field__label">Source</span>
+      <select name="source" id="source"><option value="">All sources</option></select>
+    </label>
+
+    <button type="reset" class="btn btn--quiet toolbar__reset">Reset</button>
+  </div>
+</form>
+
+<main class="desk">
+  <div class="desk__bar">
+    <p id="result-count" aria-live="polite"></p>
+  </div>
+
+  <div class="notice" id="notice" role="alert" hidden>
+    <p class="notice__msg" id="notice-msg"></p>
+    <button type="button" class="btn" id="notice-action"></button>
+  </div>
+
+  <table class="wire" id="wire">
+    <thead>
+      <tr>
+        <th class="c-toggle" scope="col"><span class="visually-hidden">Details</span></th>
+        <th class="c-grade" scope="col">Grade</th>
+        <th class="c-title" scope="col">Headline</th>
+        <th class="c-source" scope="col">Source</th>
+        <th class="c-type" scope="col">Type</th>
+        <th class="c-time" scope="col">Published <abbr title="Nepal Time, UTC+05:45">NPT</abbr></th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <div class="empty" id="empty" hidden>
+    <p class="empty__title">No articles match these filters.</p>
+    <p class="empty__hint" id="empty-hint"></p>
+    <button type="button" class="btn" id="empty-reset">Clear filters</button>
+  </div>
+
+  <div class="foot" id="foot">
+    <span class="foot__status" id="foot-status"></span>
+    <button type="button" class="btn" id="more" hidden>Load more</button>
+  </div>
+  <div id="sentinel" aria-hidden="true"></div>
+</main>
+
+<dialog class="settings" id="settings" aria-labelledby="settings-title">
+  <form method="dialog" id="settings-form">
+    <h2 id="settings-title">API settings</h2>
+    <label class="settings__row">
+      <span>Base URL</span>
+      <input type="url" name="base" required placeholder="http://192.168.1.20:8000">
+    </label>
+    <label class="settings__row">
+      <span>API key <small>(only if the server sets API_KEYS)</small></span>
+      <input type="password" name="key" autocomplete="off">
+    </label>
+    <p class="settings__note">Stored in this browser only. This page and the API are on different
+      origins, so the API must list this page's origin in <code>API_CORS_ORIGINS</code>:
+      <code id="settings-origin"></code></p>
+    <div class="settings__actions">
+      <button type="submit" value="cancel" class="btn btn--quiet" formnovalidate>Cancel</button>
+      <button type="submit" value="save" class="btn btn--primary">Save and reload</button>
+    </div>
+  </form>
+</dialog>
+
+<template id="row-tpl">
+  <tr class="row">
+    <td class="c-toggle"><button type="button" class="toggle" aria-expanded="false"><span class="visually-hidden">Show details</span></button></td>
+    <td class="c-grade"><span class="grade"></span></td>
+    <td class="c-title"><a class="headline" target="_blank" rel="noopener noreferrer"></a><p class="dek"></p></td>
+    <td class="c-source"></td>
+    <td class="c-type"></td>
+    <td class="c-time"><time></time></td>
+  </tr>
+</template>
+
+<template id="detail-tpl">
+  <tr class="detail">
+    <td colspan="6">
+      <div class="detail__grid">
+        <figure class="detail__fig" hidden><img alt="" decoding="async" referrerpolicy="no-referrer"></figure>
+        <div class="detail__text">
+          <div class="snippet" aria-busy="true"><p class="snippet__wait">Loading article text…</p></div>
+          <a class="readlink" target="_blank" rel="noopener noreferrer"></a>
+        </div>
+        <dl class="detail__meta"></dl>
+      </div>
+    </td>
+  </tr>
+</template>
+
+</body>
+</html>
