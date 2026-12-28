@@ -36,6 +36,32 @@ Open `http://192.168.1.20:8080`. By default the page looks for the API on port
 8000 of the host it was loaded from; change that, or enter an API key, under
 **API settings**. Both are stored in that browser only, never in the files.
 
+## Public demo
+
+[https://mazinod13.github.io/news-sentiment-analysis-and-reports/](https://mazinod13.github.io/news-sentiment-analysis-and-reports/) serves this folder from GitHub Pages
+(`.github/workflows/pages.yml`, run on every push to `main` that touches
+`dashboard/`). An HTTPS page cannot call an `http://` API on the LAN, so on
+`*.github.io` the page uses demo mode: it loads `demo/data.json` and answers
+the API calls it would make (articles, filters, paging, stats, sources) in the
+browser. The clock is the time the snapshot was taken, so "24 h" means the
+24 hours before it.
+
+Demo mode can be switched on anywhere under **API settings**, and switched off
+there to point a github.io copy at a real HTTPS API.
+
+The snapshot holds titles, feed summaries (cut to 280 characters), grades,
+keywords, images and links, but no scraped article text. To refresh it:
+
+```bash
+python scripts/export_demo.py --api http://192.168.1.220:8000 --count 500
+# add --key KEY if the API needs one
+```
+
+Commit `dashboard/demo/data.json`; the push redeploys the site.
+
+**One-time setup:** in the GitHub repository, open Settings → Pages and set
+Source to **GitHub Actions**.
+
 ## What it does
 
 - **Filters**: published window (24 h, 7 days, 30 days, all, or a date range in

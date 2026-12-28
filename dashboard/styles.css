@@ -190,6 +190,7 @@ select { padding-right: 24px; }
 }
 .conn[data-state="ok"]::before { background: #3d8a4f; }
 .conn[data-state="down"]::before { background: var(--g-a); }
+.conn[data-state="demo"]::before { background: var(--g-c); }
 
 /* --- toolbar ------------------------------------------------------------- */
 
@@ -325,7 +326,13 @@ select { padding-right: 24px; }
   font-size: var(--fs-sm);
   color: var(--muted);
 }
+.desk__bar {
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-4);
+}
 .desk__bar p { margin: 0; }
+.desk__demo { color: var(--ink-2); }
+.desk__demo b { font-weight: 600; }
 
 .notice {
   display: flex;
@@ -544,6 +551,16 @@ select { padding-right: 24px; }
 .settings__row { display: flex; flex-direction: column; gap: var(--s-1); margin-bottom: var(--s-3); font-size: var(--fs-sm); font-weight: 600; }
 .settings__row small { font-weight: 400; color: var(--muted); }
 .settings__note { font-size: var(--fs-xs); color: var(--muted); line-height: 1.5; }
+.settings__note--warn { color: var(--warn-ink); }
+.settings__check {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-bottom: var(--s-4);
+  font-size: var(--fs-sm);
+}
+.settings__check input { width: 16px; height: 16px; margin: 0; }
+.settings__row input:disabled { color: var(--muted); background: var(--hover); }
 .settings__note code { font-family: var(--mono); color: var(--ink-2); }
 .settings__actions { display: flex; justify-content: flex-end; gap: var(--s-2); margin-top: var(--s-4); }
 

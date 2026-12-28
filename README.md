@@ -14,6 +14,9 @@ provincial and government outlets, plus 21 dedicated economy and business
 sections (see [Section sources](#section-sources)). [DATA_SOURCES.md](DATA_SOURCES.md) has the
 generated inventory and the wider catalogue.
 
+**Live demo: [mazinod13.github.io/news-sentiment-analysis-and-reports](https://mazinod13.github.io/news-sentiment-analysis-and-reports/)** shows the dashboard
+over a snapshot of recent headlines.
+
 ---
 
 ## Contents
@@ -533,6 +536,20 @@ the folder with any web server and list its origin in `API_CORS_ORIGINS`.
 The snippet is the text the scraper stored, served by `/api/v1/articles/{id}`,
 not fetched live from the outlet: browsers do not let a page read other sites.
 Details in [dashboard/README.md](dashboard/README.md).
+
+### Public demo (GitHub Pages)
+
+The [live demo](https://mazinod13.github.io/news-sentiment-analysis-and-reports/) is the same page, published by
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml) whenever `dashboard/`
+changes on `main`. A browser will not let an HTTPS page call a LAN API over plain
+HTTP, so on `*.github.io` the page reads a bundled snapshot,
+`dashboard/demo/data.json`, instead of an API. The snapshot holds titles, feed
+summaries, grades, keywords and links for recent articles, and no article text.
+To refresh it, run the following and commit the file:
+
+```bash
+python scripts/export_demo.py --api http://192.168.1.220:8000 --count 500
+```
 
 ---
 

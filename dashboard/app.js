@@ -13,6 +13,11 @@
  *   - rows are built from <template> clones into one fragment per page, and
  *     search hides rows rather than re-rendering them.
  *
+ * Demo mode (the GitHub Pages copy, or "demo" as the base URL) answers the
+ * same calls from demo/data.json, a published snapshot written by
+ * scripts/export_demo.py, filtered here with the API's own rules. Its clock is
+ * the snapshot's, so "last 24 h" still means something as the snapshot ages.
+ *
  * All API text goes in through textContent, never innerHTML.
  */
 "use strict";
@@ -42,8 +47,12 @@ const store = {
   },
 };
 
+const DEMO = "demo";
+
 function defaultBase() {
   const { protocol, hostname } = location;
+  // A public copy (GitHub Pages) can never reach a LAN API: open on the snapshot.
+  if (hostname.endsWith(".github.io")) return DEMO;
   return protocol.startsWith("http") && hostname ? `${protocol}//${hostname}:8000` : "http://localhost:8000";
 }
 
@@ -77,6 +86,7 @@ function apiUrl(path, params = {}) {
 }
 
 function api(path, params, { signal, ttl = CACHE_TTL } = {}) {
+  if (isDemo()) return demoApi(path, params);
   const url = apiUrl(path, params);
   const hit = cache.get(url);
   // A request whose caller has since aborted is about to reject: never hand it
@@ -103,6 +113,100 @@ function api(path, params, { signal, ttl = CACHE_TTL } = {}) {
   });
   if (cache.size > 200) cache.delete(cache.keys().next().value);
   return promise;
+}
+
+/* --- demo snapshot, served as if it were the API ---------------------------- */
+
+const isDemo = () => config.base === DEMO;
+let demoLoad = null;   // promise of the parsed snapshot
+let demoAt = null;     // the snapshot's "now", in ms
+let demoCount = 0;
+
+function loadDemo() {
+  demoLoad ??= fetch("demo/data.json")
+    .then((res) => {
+      if (!res.ok) throw new ApiError("The demo snapshot (demo/data.json) is missing.", res.status);
+      return res.json();
+    })
+    .then((data) => {
+      data.byId = new Map(data.items.map((a) => [a.id, a]));
+      data.items.sort((a, b) => b.id - a.id);
+      demoAt = Date.parse(data.generated_at);
+      demoCount = data.items.length;
+      return data;
+    })
+    .catch((err) => {
+      demoLoad = null;
+      throw err instanceof ApiError ? err : new ApiError("Couldn't load the demo snapshot.", 0);
+    });
+  return demoLoad;
+}
+
+function nowMs() {
+  return isDemo() && demoAt ? demoAt : Date.now();
+}
+
+const csvSet = (raw, upper = false) =>
+  raw ? new Set(String(raw).split(",").map((v) => (upper ? v.trim().toUpperCase() : v.trim())).filter(Boolean)) : null;
+
+async function demoApi(path, p = {}) {
+  const data = await loadDemo();
+  if (path === "/healthz") return { status: "ok", database: "ok" };
+  if (path === "/api/v1/sources") return { count: data.sources.length, items: data.sources };
+
+  const one = path.match(/^\/api\/v1\/articles\/(\d+)$/);
+  if (one) {
+    const a = data.byId.get(Number(one[1]));
+    if (!a) throw new ApiError(`no article with id ${one[1]}`, 404);
+    return a;
+  }
+
+  if (path === "/api/v1/stats") {
+    const since = demoAt - Number(p.hours || 24) * 3_600_000;
+    const rows = data.items.filter((a) => Date.parse(a.published_at) >= since);
+    const byGrade = {};
+    const bySource = new Map();
+    for (const a of rows) {
+      const g = a.criticality?.grade;
+      if (g) byGrade[g] = (byGrade[g] || 0) + 1;
+      bySource.set(a.source_id, (bySource.get(a.source_id) || 0) + 1);
+    }
+    return {
+      window_hours: Number(p.hours || 24),
+      since: new Date(since).toISOString(),
+      articles: rows.length,
+      stories: new Set(rows.map((a) => a.story_id).filter((s) => s != null)).size,
+      by_grade: byGrade,
+      by_source: [...bySource].sort((x, y) => y[1] - x[1]).map(([source_id, articles]) => ({ source_id, articles })),
+    };
+  }
+
+  if (path === "/api/v1/articles") {
+    const grades = csvSet(p.grade, true);
+    const sources = csvSet(p.source);
+    const langs = csvSet(p.lang);
+    const categories = csvSet(p.category);
+    const since = p.since ? Date.parse(p.since) : null;
+    const until = p.until ? Date.parse(p.until) : null;
+    const before = p.before ? Number(p.before) : null;
+    const limit = Number(p.limit || 50);
+    const items = [];
+    for (const a of data.items) {   // newest id first, like the API
+      if (before && a.id >= before) continue;
+      const t = Date.parse(a.published_at);
+      if (since !== null && t < since) continue;
+      if (until !== null && t >= until) continue;
+      if (grades && !grades.has(a.criticality?.grade)) continue;
+      if (sources && !sources.has(a.source_id)) continue;
+      if (langs && !langs.has(a.lang)) continue;
+      if (categories && !categories.has(a.category)) continue;
+      items.push(a);
+      if (items.length === limit) break;
+    }
+    return { count: items.length, next_cursor: items.length === limit ? items[items.length - 1].id : null, items };
+  }
+
+  throw new ApiError(`The demo snapshot has no ${path}.`, 404);
 }
 
 /* --- formatting ----------------------------------------------------------- */
@@ -176,7 +280,7 @@ function writeHash() {
 
 function timeWindow() {
   // Rounded to the minute so repeated queries share a URL, and so a cache key.
-  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const now = Math.floor(nowMs() / 60_000) * 60_000;
   if (state.range in RANGES) return { since: new Date(now - RANGES[state.range] * 3_600_000), until: null };
   if (state.range === "custom") {
     return {
@@ -233,6 +337,7 @@ const el = {
   settingsForm: $("#settings-form"),
   toolbar: $("#filters"),
   wire: $("#wire"),
+  demoNote: $("#demo-note"),
 };
 
 /* --- list state ----------------------------------------------------------- */
@@ -352,8 +457,40 @@ async function reload() {
   hideNotice();
   showSkeleton();
   updateStatus();
+  if (isDemo()) {
+    // The time window is relative to the snapshot, so its clock must be known first.
+    const run = list;
+    try {
+      await loadDemo();
+    } catch (err) {
+      if (run === list) {
+        el.rows.replaceChildren();
+        showError(err);
+      }
+      return;
+    }
+    if (run !== list) return;
+    showDemoNote();
+  } else {
+    el.demoNote.hidden = true;
+  }
   loadStats();
   await loadMore();
+}
+
+const fmtDay = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kathmandu", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+function showDemoNote() {
+  const count = document.createElement("b");
+  count.textContent = fmtNum.format(demoCount);
+  el.demoNote.replaceChildren(
+    "Demo: a snapshot of the ", count,
+    ` most recently collected articles, taken ${fmtDay.format(demoAt)} NPT. Headlines and summaries only; `
+    + "follow a headline for the full story.",
+  );
+  el.demoNote.hidden = false;
 }
 
 async function loadMore() {
@@ -444,7 +581,7 @@ async function loadStats() {
     return;
   }
   const hours = since
-    ? Math.min(STATS_MAX_HOURS, Math.max(1, Math.ceil((Date.now() - since.getTime()) / 3_600_000)))
+    ? Math.min(STATS_MAX_HOURS, Math.max(1, Math.ceil((nowMs() - since.getTime()) / 3_600_000)))
     : STATS_MAX_HOURS;
   try {
     const s = await api("/api/v1/stats", { hours }, { signal: run.ctrl.signal });
@@ -542,7 +679,9 @@ function fillDetail(detail, a, full) {
     if (!body) {
       const note = document.createElement("p");
       note.className = "snippet__none";
-      note.textContent = "No article text was extracted; this is the feed summary.";
+      note.textContent = isDemo()
+        ? "The public demo carries summaries only; the link below has the full story."
+        : "No article text was extracted; this is the feed summary.";
       snippet.append(note);
     }
   } else {
@@ -640,9 +779,9 @@ async function toggleRow(tr, focusToggle = false) {
 /* --- notices and connection ------------------------------------------------ */
 
 function setConn(ok, text) {
-  el.conn.dataset.state = ok ? "ok" : "down";
-  el.conn.textContent = text || (ok ? hostOf(config.base) || "Connected" : "Offline");
-  el.conn.title = config.base;
+  el.conn.dataset.state = ok ? (isDemo() ? "demo" : "ok") : "down";
+  el.conn.textContent = text || (ok ? (isDemo() ? "Demo snapshot" : hostOf(config.base) || "Connected") : "Offline");
+  el.conn.title = isDemo() ? "Reading demo/data.json, not a live API" : config.base;
 }
 
 function showNotice(message, actionLabel, action) {
@@ -666,6 +805,17 @@ function showError(err) {
   if (err.status === 401) {
     setConn(false, "Key required");
     showNotice("This API requires a key. Add one in API settings.", "Open settings", openSettings);
+  } else if (err.status === 0 && location.protocol === "https:" && /^http:/i.test(config.base)) {
+    // Mixed content: the browser refuses before any request leaves.
+    setConn(false);
+    showNotice([
+      "This page is served over HTTPS, so the browser blocks calls to an ", code("http://"),
+      " API such as ", code(config.base), ". Use the demo snapshot here, or run the dashboard "
+      + "on your network with ", code("dashboard/serve.py"), ".",
+    ], "Use demo snapshot", () => useBase(DEMO));
+  } else if (err.status === 0 && isDemo()) {
+    setConn(false);
+    showNotice(err.message, "Retry", () => reload());
   } else if (err.status === 0) {
     setConn(false);
     showNotice([
@@ -887,27 +1037,41 @@ document.addEventListener("keydown", (e) => {
 
 /* --- settings dialog ------------------------------------------------------- */
 
+function syncDemoBox() {
+  const f = el.settingsForm.elements;
+  f.base.disabled = f.demo.checked;
+  f.key.disabled = f.demo.checked;
+}
+
 function openSettings() {
   const f = el.settingsForm.elements;
-  f.base.value = config.base;
+  f.demo.checked = isDemo();
+  f.base.value = isDemo() ? "" : config.base;
   f.key.value = config.key;
+  syncDemoBox();
   $("#settings-origin").textContent = location.origin === "null" ? "(serve this page over http first)" : location.origin;
+  $("#settings-https").hidden = location.protocol !== "https:";
   el.settings.showModal();
 }
 
 $("#open-settings").addEventListener("click", openSettings);
+el.settingsForm.elements.demo.addEventListener("change", syncDemoBox);
 
-el.settings.addEventListener("close", () => {
-  if (el.settings.returnValue !== "save") return;
-  const f = el.settingsForm.elements;
-  config.base = f.base.value.trim().replace(/\/+$/, "") || defaultBase();
-  config.key = f.key.value.trim();
-  store.set("newsdesk.base", config.base);
-  store.set("newsdesk.key", config.key);
+function useBase(base) {
+  config.base = base;
+  store.set("newsdesk.base", base === defaultBase() ? "" : base);
   cache.clear();
   checkHealth();
   loadSources();
   reload();
+}
+
+el.settings.addEventListener("close", () => {
+  if (el.settings.returnValue !== "save") return;
+  const f = el.settingsForm.elements;
+  config.key = f.key.value.trim();
+  store.set("newsdesk.key", config.key);
+  useBase(f.demo.checked ? DEMO : f.base.value.trim().replace(/\/+$/, "") || defaultBase());
 });
 
 /* --- layout: keep the table header under the sticky toolbar ----------------- */
