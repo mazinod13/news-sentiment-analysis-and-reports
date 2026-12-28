@@ -78,6 +78,7 @@
 <main class="desk">
   <div class="desk__bar">
     <p id="result-count" aria-live="polite"></p>
+    <p class="desk__demo" id="demo-note" hidden></p>
   </div>
 
   <div class="notice" id="notice" role="alert" hidden>
@@ -115,6 +116,10 @@
 <dialog class="settings" id="settings" aria-labelledby="settings-title">
   <form method="dialog" id="settings-form">
     <h2 id="settings-title">API settings</h2>
+    <label class="settings__check">
+      <input type="checkbox" name="demo">
+      <span>Use the published demo snapshot instead of an API</span>
+    </label>
     <label class="settings__row">
       <span>Base URL</span>
       <input type="url" name="base" required placeholder="http://192.168.1.20:8000">
@@ -123,6 +128,9 @@
       <span>API key <small>(only if the server sets API_KEYS)</small></span>
       <input type="password" name="key" autocomplete="off">
     </label>
+    <p class="settings__note settings__note--warn" id="settings-https" hidden>This page is served over
+      HTTPS, so the API must be HTTPS too: browsers block calls from it to an <code>http://</code> address
+      such as a LAN server.</p>
     <p class="settings__note">Stored in this browser only. This page and the API are on different
       origins, so the API must list this page's origin in <code>API_CORS_ORIGINS</code>:
       <code id="settings-origin"></code></p>
