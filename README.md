@@ -542,13 +542,13 @@ Details in [dashboard/README.md](dashboard/README.md).
 The [live demo](https://mazinod13.github.io/news-sentiment-analysis-and-reports/) is the same page, published by
 [`.github/workflows/pages.yml`](.github/workflows/pages.yml) whenever `dashboard/`
 changes on `main`. A browser will not let an HTTPS page call a LAN API over plain
-HTTP, so on `*.github.io` the page reads a bundled snapshot,
-`dashboard/demo/data.json`, instead of an API. The snapshot holds titles, feed
-summaries, grades, keywords and links for recent articles, and no article text.
-To refresh it, run the following and commit the file:
+HTTP, so on `*.github.io` the page never calls an API: it reads the committed
+snapshot `dashboard/demo/data.json`, a rolling 7 days of titles, feed summaries,
+grades, keywords and links, with no article text. To refresh it, run the
+following and commit the file; articles older than 7 days drop out:
 
 ```bash
-python scripts/export_demo.py --api http://192.168.1.220:8000 --count 500
+python scripts/export_demo.py --api http://192.168.1.220:8000
 ```
 
 ---

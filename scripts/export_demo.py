@@ -1,30 +1,37 @@
 #!/usr/bin/env python
-"""Write the dashboard's public demo snapshot from a running API.
+"""Update the dashboard's public demo snapshot from a running API.
 
     python scripts/export_demo.py --api http://192.168.1.220:8000
-    python scripts/export_demo.py --api http://192.168.1.220:8000 --count 800
+    python scripts/export_demo.py --api http://192.168.1.220:8000 --days 3
 
-The GitHub Pages copy of the dashboard cannot reach a LAN API (an HTTPS page
-may not call a plain-http private address), so it reads this file instead:
-dashboard/demo/data.json, the most recently collected articles.
+The GitHub Pages copy of the dashboard never calls an API: it reads only the
+committed file dashboard/demo/data.json. This script refreshes that file by
+hand, from any machine that can reach the API; commit the result to publish it.
+
+The file holds a rolling window, the last 7 days by default. Each run adds the
+articles published in that window, keeps the ones already stored that are
+still inside it, and drops anything older. Run it as often or as rarely as you
+like; the demo shows whatever window the file covers.
 
 The snapshot is published, so it carries headlines, feed summaries cut to a
 teaser, links, grades and image URLs -- never the scraped article bodies.
-Standard library only; reads the API, touches nothing else.
+Standard library only; reads the API and writes that one file.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "dashboard" / "demo" / "data.json"
 PAGE = 200            # the API's default API_MAX_LIMIT
+DAYS = 7              # the rolling window the file keeps
 SUMMARY_CHARS = 280   # a teaser, not a reprint
 KEYWORDS = 6
 MATCHED_TERMS = 10
@@ -69,30 +76,67 @@ def slim(article: dict) -> dict:
     return out
 
 
+def stamp(article: dict) -> datetime | None:
+    """When the article was published (or, failing that, collected), in UTC."""
+    value = article.get("published_at") or article.get("fetched_at")
+    if not value:
+        return None
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def stored(path: Path) -> list[dict]:
+    """Articles already in the snapshot file, or none if there is no usable file."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["items"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--api", required=True, help="API base URL, e.g. http://192.168.1.220:8000")
-    parser.add_argument("--count", type=int, default=500, help="articles to include (default 500)")
-    parser.add_argument("--key", help="X-API-Key, if the API requires one")
+    parser.add_argument("--days", type=float, default=DAYS,
+                        help=f"rolling window to keep, in days (default {DAYS})")
+    parser.add_argument("--key", default=os.environ.get("DEMO_API_KEY") or None,
+                        help="X-API-Key, if the API requires one (default: $DEMO_API_KEY)")
     parser.add_argument("--out", type=Path, default=OUT)
     args = parser.parse_args()
     api = args.api.rstrip("/")
 
-    items: list[dict] = []
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=args.days)
+
+    fresh: list[dict] = []
     before = None
-    while len(items) < args.count:
-        page = get(api, "/api/v1/articles", args.key,
-                   limit=min(PAGE, args.count - len(items)), before=before)
-        items.extend(slim(a) for a in page["items"])
+    while True:
+        page = get(api, "/api/v1/articles", args.key, limit=PAGE, before=before,
+                   since=cutoff.isoformat(timespec="seconds"))
+        fresh.extend(slim(a) for a in page["items"])
         before = page.get("next_cursor")
         if before is None:
             break
+
+    if not fresh:
+        print("the API returned no articles for the window; file left as it was",
+              file=sys.stderr)
+        return 1
+
+    # New copies win (grades and story ids can change); older stored ones stay
+    # while they are inside the window.
+    by_id = {a["id"]: a for a in stored(args.out)}
+    kept_before = len(by_id)
+    by_id.update((a["id"], a) for a in fresh)
+    items = sorted((a for a in by_id.values() if (t := stamp(a)) and t >= cutoff),
+                   key=lambda a: a["id"], reverse=True)
+    dropped = len(by_id) - len(items)
 
     sources = [{f: s.get(f) for f in SOURCE_FIELDS}
                for s in get(api, "/api/v1/sources", args.key)["items"]]
 
     snapshot = {
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": now.isoformat(timespec="seconds"),
+        "window_days": args.days,
         "note": "Public demo: headlines, summaries and links only, no article text.",
         "count": len(items),
         "items": items,
@@ -102,7 +146,8 @@ def main() -> int:
     args.out.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")),
                         encoding="utf-8")
     size = args.out.stat().st_size / 1024
-    print(f"wrote {len(items)} articles, {len(sources)} sources, {size:.0f} KB -> {args.out}")
+    print(f"{len(fresh)} from the API, {kept_before} already stored, {dropped} older than "
+          f"{args.days:g} days dropped: wrote {len(items)} articles, {size:.0f} KB -> {args.out}")
     return 0
 
 

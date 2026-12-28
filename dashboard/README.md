@@ -49,15 +49,20 @@ browser. The clock is the time the snapshot was taken, so "24 h" means the
 Demo mode can be switched on anywhere under **API settings**, and switched off
 there to point a github.io copy at a real HTTPS API.
 
-The snapshot holds titles, feed summaries (cut to 280 characters), grades,
-keywords, images and links, but no scraped article text. To refresh it:
+The page never calls an API there: the committed `demo/data.json` is its only
+data. That file holds a rolling **7 days** of articles (titles, feed summaries
+cut to 280 characters, grades, keywords, images and links, but no scraped
+article text). To refresh it, from any machine that can reach the API:
 
 ```bash
-python scripts/export_demo.py --api http://192.168.1.220:8000 --count 500
-# add --key KEY if the API needs one
+python scripts/export_demo.py --api http://192.168.1.220:8000
+# --days N for another window; the key, if needed: --key KEY or DEMO_API_KEY=KEY
 ```
 
-Commit `dashboard/demo/data.json`; the push redeploys the site.
+Each run adds the articles published in the last 7 days, keeps those already
+in the file that are still inside the window, and drops anything older. Commit
+`dashboard/demo/data.json`; the push redeploys the site. A week is roughly
+3,700 articles, about 6 MB (1 MB compressed in transit).
 
 **One-time setup:** in the GitHub repository, open Settings → Pages and set
 Source to **GitHub Actions**.
