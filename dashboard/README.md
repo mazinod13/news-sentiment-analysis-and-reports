@@ -52,17 +52,34 @@ there to point a github.io copy at a real HTTPS API.
 The page never calls an API there: the committed `demo/data.json` is its only
 data. That file holds a rolling **7 days** of articles (titles, feed summaries
 cut to 280 characters, grades, keywords, images and links, but no scraped
-article text). To refresh it, from any machine that can reach the API:
+article text), about 3,700 articles and 6 MB (1 MB compressed in transit).
+
+### How the snapshot stays current
+
+The same workflow refreshes it every 6 hours, using only this repository's own
+code on GitHub's runner, with no connection to your network:
+
+1. start a throwaway MySQL 8 container and load the database saved by the
+   previous run (from the Actions cache), or start empty;
+2. `python -m app.main ingest --due`, then `analyse --missing` and `cluster`:
+   the normal pipeline, fetching only what is new;
+3. delete articles older than 10 days and save the database for the next run;
+4. serve the API on the runner and run `scripts/export_demo.py` against it,
+   which merges the last 7 days into `demo/data.json` and drops older articles;
+5. commit the file to `main` as `github-actions[bot]` and redeploy.
+
+Actions → Pages → **Run workflow** refreshes it now. The first run, or any run
+after the cache has expired (7 days without a run), starts from an empty
+database and takes longer. Outlets that refuse requests from GitHub's servers
+are skipped with a warning; the rest still refresh.
+
+The file is written one article per line, so each refresh is a small diff.
+
+To refresh it from a running API by hand instead:
 
 ```bash
 python scripts/export_demo.py --api http://192.168.1.220:8000
-# --days N for another window; the key, if needed: --key KEY or DEMO_API_KEY=KEY
 ```
-
-Each run adds the articles published in the last 7 days, keeps those already
-in the file that are still inside the window, and drops anything older. Commit
-`dashboard/demo/data.json`; the push redeploys the site. A week is roughly
-3,700 articles, about 6 MB (1 MB compressed in transit).
 
 **One-time setup:** in the GitHub repository, open Settings → Pages and set
 Source to **GitHub Actions**.

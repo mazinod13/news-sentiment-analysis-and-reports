@@ -1,12 +1,15 @@
 #!/usr/bin/env python
 """Update the dashboard's public demo snapshot from a running API.
 
-    python scripts/export_demo.py --api http://192.168.1.220:8000
-    python scripts/export_demo.py --api http://192.168.1.220:8000 --days 3
+    python scripts/export_demo.py --api http://127.0.0.1:8000
+    python scripts/export_demo.py --api http://127.0.0.1:8000 --days 3
 
 The GitHub Pages copy of the dashboard never calls an API: it reads only the
-committed file dashboard/demo/data.json. This script refreshes that file by
-hand, from any machine that can reach the API; commit the result to publish it.
+committed file dashboard/demo/data.json. The Pages workflow keeps that file
+current by itself: every 6 hours it scrapes the sources into a throwaway MySQL
+on the runner, serves this project's API there, runs this script against it
+and commits the result (.github/workflows/pages.yml). It also works by hand
+against any running API.
 
 The file holds a rolling window, the last 7 days by default. Each run adds the
 articles published in that window, keeps the ones already stored that are
@@ -93,6 +96,15 @@ def stored(path: Path) -> list[dict]:
         return []
 
 
+def dump(snapshot: dict) -> str:
+    """Compact JSON with one article per line, so git stores each refresh as a
+    small delta and a diff shows which articles came and went."""
+    one = {"ensure_ascii": False, "separators": (",", ":")}
+    items = ",\n".join(json.dumps(a, **one) for a in snapshot["items"])
+    head = json.dumps({**snapshot, "items": "\0"}, **one)
+    return head.replace('"\\u0000"', "[\n" + items + "\n]", 1) + "\n"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--api", required=True, help="API base URL, e.g. http://192.168.1.220:8000")
@@ -123,13 +135,19 @@ def main() -> int:
         return 1
 
     # New copies win (grades and story ids can change); older stored ones stay
-    # while they are inside the window.
-    by_id = {a["id"]: a for a in stored(args.out)}
-    kept_before = len(by_id)
-    by_id.update((a["id"], a) for a in fresh)
-    items = sorted((a for a in by_id.values() if (t := stamp(a)) and t >= cutoff),
+    # while they are inside the window. Matched by URL, because ids belong to
+    # the database they came from: if that database is rebuilt (the Pages
+    # workflow's cache expiring), ids restart, and a stored article whose id
+    # now names a different one is dropped rather than shown twice.
+    old = stored(args.out)
+    fresh_urls = {a["url"] for a in fresh}
+    fresh_ids = {a["id"] for a in fresh}
+    carried = [a for a in old if a["url"] not in fresh_urls and a["id"] not in fresh_ids]
+    merged = carried + fresh
+    items = sorted((a for a in merged if (t := stamp(a)) and t >= cutoff),
                    key=lambda a: a["id"], reverse=True)
-    dropped = len(by_id) - len(items)
+    kept_before = len(old)
+    dropped = len(merged) - len(items)
 
     sources = [{f: s.get(f) for f in SOURCE_FIELDS}
                for s in get(api, "/api/v1/sources", args.key)["items"]]
@@ -143,8 +161,7 @@ def main() -> int:
         "sources": sources,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")),
-                        encoding="utf-8")
+    args.out.write_text(dump(snapshot), encoding="utf-8", newline="\n")
     size = args.out.stat().st_size / 1024
     print(f"{len(fresh)} from the API, {kept_before} already stored, {dropped} older than "
           f"{args.days:g} days dropped: wrote {len(items)} articles, {size:.0f} KB -> {args.out}")

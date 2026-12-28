@@ -544,12 +544,13 @@ The [live demo](https://mazinod13.github.io/news-sentiment-analysis-and-reports/
 changes on `main`. A browser will not let an HTTPS page call a LAN API over plain
 HTTP, so on `*.github.io` the page never calls an API: it reads the committed
 snapshot `dashboard/demo/data.json`, a rolling 7 days of titles, feed summaries,
-grades, keywords and links, with no article text. To refresh it, run the
-following and commit the file; articles older than 7 days drop out:
+grades, keywords and links, with no article text.
 
-```bash
-python scripts/export_demo.py --api http://192.168.1.220:8000
-```
+The workflow keeps that file current by itself. Every 6 hours it runs this
+project's own pipeline on GitHub's runner (a throwaway MySQL, `ingest --due`,
+`analyse`, `cluster`, the API and `scripts/export_demo.py`), commits the new
+snapshot to `main` and redeploys. Nothing on your network is involved. Details
+in [dashboard/README.md](dashboard/README.md#how-the-snapshot-stays-current).
 
 ---
 

@@ -1,6 +1,21 @@
-# Publishes dashboard/ to GitHub Pages, as a demo over dashboard/demo/data.json.
+# Publishes dashboard/ to GitHub Pages as a public demo, and keeps its data fresh.
+#
 # One-time setup: Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
-# Refresh the snapshot with scripts/export_demo.py and push; this redeploys.
+#
+# The demo never calls an API: it reads the committed dashboard/demo/data.json,
+# a rolling 7 days of headlines. Every 6 hours the `refresh` job rebuilds that
+# file with this repo's own pipeline, entirely on the runner:
+#
+#   MySQL 8 container  ->  app.main db upgrade / ingest --due / analyse / cluster
+#                      ->  app.main api on 127.0.0.1  ->  scripts/export_demo.py
+#                      ->  commit data.json to main   ->  deploy
+#
+# The runner's database is kept between runs in the Actions cache (articles
+# older than 10 days are pruned first), so each run fetches only what is new.
+# If the cache has expired, the next run simply starts from an empty database.
+# Nothing here talks to the office network.
+#
+# A push to main that touches dashboard/ just redeploys the committed files.
 name: Pages
 
 on:
@@ -9,25 +24,138 @@ on:
     paths:
       - "dashboard/**"
       - ".github/workflows/pages.yml"
+  schedule:
+    - cron: "17 */6 * * *"   # UTC; 05:02, 11:02, 17:02, 23:02 NPT
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# Never cancel a refresh halfway through; a newer run waits its turn.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  refresh:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write   # to commit dashboard/demo/data.json
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: demo
+          MYSQL_DATABASE: news_sentiment
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pdemo"
+          --health-interval=5s --health-timeout=5s --health-retries=40
+    env:
+      # A throwaway database that exists only inside this job.
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: demo
+      MYSQL_DB: news_sentiment
+      MYSQL_SSLMODE: require
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Restore the database from the last run
+        uses: actions/cache/restore@v4
+        with:
+          path: demo-db.sql.gz
+          key: demo-db-v1-${{ github.run_id }}
+          restore-keys: demo-db-v1-
+
+      - name: Load it
+        env:
+          DB: ${{ job.services.mysql.id }}   # the MySQL container, for docker exec
+        run: |
+          if [ -s demo-db.sql.gz ]; then
+            gunzip -c demo-db.sql.gz | docker exec -i "$DB" mysql -uroot -pdemo news_sentiment
+            echo "loaded the previous database"
+          else
+            echo "no saved database; starting empty"
+          fi
+          python -m app.main db upgrade
+
+      - name: Scrape, grade and group
+        run: |
+          # ingest exits 1 when any source fails; a few outlets refusing the
+          # runner should not stop the refresh.
+          python -m app.main ingest --due || echo "::warning::some sources failed; see the log above"
+          python -m app.main analyse --missing
+          python -m app.main cluster || echo "::warning::clustering did not finish"
+
+      - name: Prune and save the database
+        env:
+          DB: ${{ job.services.mysql.id }}   # the MySQL container, for docker exec
+        run: |
+          docker exec "$DB" mysql -uroot -pdemo news_sentiment -e "
+            DELETE FROM articles  WHERE published_at < UTC_TIMESTAMP() - INTERVAL 10 DAY;
+            DELETE FROM fetch_log WHERE started_at   < UTC_TIMESTAMP() - INTERVAL 10 DAY;
+            SELECT COUNT(*) AS articles_kept FROM articles;"
+          docker exec "$DB" mysqldump -uroot -pdemo --single-transaction --no-tablespaces news_sentiment \
+            | gzip -1 > demo-db.sql.gz
+          ls -lh demo-db.sql.gz
+
+      - uses: actions/cache/save@v4
+        with:
+          path: demo-db.sql.gz
+          key: demo-db-v1-${{ github.run_id }}
+
+      - name: Export the snapshot
+        run: |
+          # Merge into the newest committed file, in case main moved during the scrape.
+          git fetch --depth=1 origin main
+          git checkout -B main FETCH_HEAD
+          python -m app.main api --host 127.0.0.1 --port 8000 > api.log 2>&1 &
+          for _ in $(seq 60); do curl -fs http://127.0.0.1:8000/healthz > /dev/null && break; sleep 1; done
+          python scripts/export_demo.py --api http://127.0.0.1:8000 || { cat api.log; exit 1; }
+
+      - name: Commit it
+        run: |
+          git add dashboard/demo/data.json
+          if git diff --cached --quiet; then
+            echo "snapshot unchanged"
+            exit 0
+          fi
+          count=$(python -c "import json; print(json.load(open('dashboard/demo/data.json', encoding='utf-8'))['count'])")
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore(demo): refresh snapshot, $count articles over 7 days"
+          git push origin main
+
+  deploy:
+    needs: refresh
+    # After a refresh, or on its own for a push (refresh is skipped then).
+    if: ${{ !cancelled() && (needs.refresh.result == 'success' || needs.refresh.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # main, not the triggering commit, so a fresh snapshot is included.
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       # Only the static page and its snapshot; serve.py and the README stay in the repo.
       - name: Stage the site
@@ -35,7 +163,7 @@ jobs:
           mkdir _site
           cp dashboard/index.html dashboard/app.js dashboard/styles.css _site/
           cp -r dashboard/demo _site/demo
-          test -s _site/demo/data.json
+          python3 -c "import json; d = json.load(open('_site/demo/data.json', encoding='utf-8')); assert d['items']; print(d['count'], 'articles, taken', d['generated_at'])"
 
       - uses: actions/configure-pages@v5
 
