@@ -121,6 +121,7 @@ const isDemo = () => config.base === DEMO;
 let demoLoad = null;   // promise of the parsed snapshot
 let demoAt = null;     // the snapshot's "now", in ms
 let demoCount = 0;
+let demoDays = 0;     // the window the snapshot covers, 0 if the file does not say
 
 function loadDemo() {
   demoLoad ??= fetch("demo/data.json")
@@ -133,6 +134,7 @@ function loadDemo() {
       data.items.sort((a, b) => b.id - a.id);
       demoAt = Date.parse(data.generated_at);
       demoCount = data.items.length;
+      demoDays = Number(data.window_days) || 0;
       return data;
     })
     .catch((err) => {
@@ -486,9 +488,9 @@ function showDemoNote() {
   const count = document.createElement("b");
   count.textContent = fmtNum.format(demoCount);
   el.demoNote.replaceChildren(
-    "Demo: a snapshot of the ", count,
-    ` most recently collected articles, taken ${fmtDay.format(demoAt)} NPT. Headlines and summaries only; `
-    + "follow a headline for the full story.",
+    "Demo snapshot: ", count,
+    (demoDays ? ` articles from the ${demoDays} days to ` : " articles, taken ")
+    + `${fmtDay.format(demoAt)} NPT. Headlines and summaries only; follow a headline for the full story.`,
   );
   el.demoNote.hidden = false;
 }
